@@ -1,0 +1,16 @@
+concurrent: 3
+mode: anonymous
+bootstrap_strategy: auto
+session_path: threads-session.json
+persist_session: false
+base_url: https://www.threads.com
+graphql_url: https://www.threads.com/graphql/query
+app_id: "238260118697367"
+asbd_id: "359341"
+user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+timeout_seconds: 30
+retry:
+  max_retries: 2
+  base_backoff_seconds: 1.0
+  max_backoff_seconds: 8.0
+  jitter_seconds: 0.0

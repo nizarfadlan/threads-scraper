@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "threadsapi"
+version = "0.1.0"
+description = "Reusable Python client for public Threads feed scraping via GraphQL replay"
+readme = "README.md"
+requires-python = ">=3.12.13"
+license = { text = "MIT" }
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "httpx[http2]>=0.27.0",
+    "PyYAML>=6.0.2",
+    "scrapling[fetchers]>=0.4.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.6.0",
+]
+
+tui = []
+
+[tool.ruff]
+line-length = 100

@@ -1,0 +1,10 @@
+__pycache__
+.venv
+.env
+*.session.json
+threads-session*.json
+session.local.json
+dist/
+build/
+*.egg-info/
+output.json
