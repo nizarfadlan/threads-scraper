@@ -160,14 +160,14 @@ Session JSON files may contain sensitive cookies/tokens:
 Run example:
 
 ```bash
-uv run python main.py
+uv run python example.py
 ```
 
 Run tests:
 
 ```bash
 uv run python -m unittest discover -s tests -p "test_*.py"
-uv run python -m py_compile threadsapi/*.py tests/test_*.py main.py
+uv run python -m py_compile threadsapi/*.py tests/test_*.py example.py
 ```
 
 ## Project Structure

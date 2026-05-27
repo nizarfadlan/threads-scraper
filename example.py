@@ -1,7 +1,7 @@
 """Minimal runnable example for collecting public Threads feed data.
 
 Run with:
-    uv run python main.py
+    uv run python example.py
 """
 
 import asyncio
