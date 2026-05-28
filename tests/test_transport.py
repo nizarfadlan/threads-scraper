@@ -66,7 +66,18 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         data = await self.transport.gql_request("feed_logged_out", "TestQuery", {"x": 1})
 
         self.assertEqual(data, {"data": {"ok": True}})
-        self.refresh_callback.assert_awaited_once()
+        self.refresh_callback.assert_awaited_once_with("doc_id")
+
+    async def test_execution_error_triggers_refresh_then_success(self):
+        exec_error = httpx.Response(200, json={"errors": [{"message": "execution error"}]})
+        ok = httpx.Response(200, json={"data": {"ok": True}})
+        self.transport.client.post = AsyncMock(side_effect=[exec_error, ok])
+
+        data = await self.transport.gql_request("feed_logged_out", "BarcelonaLoggedOutFeedPaginationQuery", {"x": 1})
+
+        self.assertEqual(data, {"data": {"ok": True}})
+        self.refresh_callback.assert_awaited_once_with("execution_error")
+        self.assertEqual(self.transport.client.post.await_count, 2)
 
     async def test_transport_http_error_raises_transport_error(self):
         request = httpx.Request("POST", "https://threads.example/graphql/query")

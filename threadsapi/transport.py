@@ -5,7 +5,7 @@ import json
 import logging
 import random
 from collections.abc import Awaitable, Callable
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import urlencode, urlparse
 
 import httpx
@@ -16,6 +16,8 @@ from .registry import QueryRegistry
 from .session import TokenStore
 
 logger = logging.getLogger(__name__)
+
+RefreshReason = Literal["auth", "doc_id", "execution_error"]
 
 
 class GraphQLTransport:
@@ -28,7 +30,7 @@ class GraphQLTransport:
         tokens: TokenStore,
         graphql_url: str,
         semaphore: asyncio.Semaphore,
-        refresh_callback: Callable[[], Awaitable[None]],
+        refresh_callback: Callable[[RefreshReason], Awaitable[None]],
         app_id: str | None,
         asbd_id: str | None,
         base_url: str,
@@ -72,7 +74,7 @@ class GraphQLTransport:
 
     async def _refresh_tokens(self, response_status: int, friendly_name: str) -> None:
         logger.info("[gql] HTTP %s for %s; refreshing tokens", response_status, friendly_name)
-        await self.refresh_callback()
+        await self.refresh_callback("auth")
 
     @staticmethod
     def _captured_header(source: dict[str, str], name: str) -> str | None:
@@ -202,16 +204,22 @@ class GraphQLTransport:
             head = errors[0]
             if self.registry.is_doc_id_error(data):
                 logger.info("[gql] doc_id expired for %s, refreshing", query_key)
-                await self.refresh_callback()
+                await self.refresh_callback("doc_id")
                 continue
 
             logger.warning("[gql] GraphQL error for %s: %s", friendly_name, head)
+
             if self._is_retryable_graphql_error(head):
                 last_error = self._rate_limit_error(friendly_name, head)
                 if attempt < max_retries:
                     await self._sleep_before_retry(attempt)
                     continue
                 raise last_error
+
+            if "execution error" in head.lower():
+                logger.info("[gql] Execution error for %s; refreshing state", friendly_name)
+                await self.refresh_callback("execution_error")
+                continue
 
             raise self._graphq_error(friendly_name, head)
 

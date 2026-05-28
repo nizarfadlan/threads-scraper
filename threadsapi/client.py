@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 import httpx
+import pycountry
 
 from .bootstrap import BrowserBootstrap, HttpBootstrap, PersistentBootstrap
 from .exceptions import BootstrapError
@@ -21,7 +21,7 @@ from .config import (
 from .parsers import ThreadsParsers
 from .registry import QueryRegistry
 from .session import JsonSessionStore, TokenStore
-from .transport import GraphQLTransport
+from .transport import GraphQLTransport, RefreshReason
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ class ThreadsScraper:
             tokens=self.tokens,
             graphql_url=self.graphql_url,
             semaphore=self._semaphore,
-            refresh_callback=self._force_browser_refresh,
+            refresh_callback=self._strategy_refresh,
             app_id=self.app_id,
             asbd_id=self.asbd_id,
             base_url=self.base_url,
@@ -147,9 +147,9 @@ class ThreadsScraper:
                     raise
                 logger.info("[bootstrap] HTTP bootstrap failed (%s); falling back to browser", error)
 
-        tokens, js_urls = await self._browser_bootstrap.fetch_tokens_and_bundles()
+        result = await self._browser_bootstrap.fetch_tokens_and_bundles()
         logger.info("[bootstrap] Using browser bootstrap")
-        return tokens, js_urls
+        return result.tokens, result.js_urls
 
     async def init(self):
         await self._refresh_tokens_and_docs(force_refresh=False)
@@ -167,10 +167,36 @@ class ThreadsScraper:
             self.tokens.fetched_at = time.time()
         self._persist_tokens()
 
-    async def _force_browser_refresh(self) -> None:
-        tokens, js_urls = await self._browser_bootstrap.fetch_tokens_and_bundles()
-        self._apply_runtime_tokens(tokens)
-        await self._extract_doc_ids_from_bundles(js_urls)
+    async def _strategy_refresh(self, reason: RefreshReason) -> None:
+        strategy = self.bootstrap_strategy.strip().lower()
+
+        if strategy == "browser":
+            result = await self._browser_bootstrap.fetch_tokens_and_bundles()
+            self._apply_runtime_tokens(result.tokens)
+            await self._extract_doc_ids_from_bundles(result.js_urls)
+            self._persist_tokens()
+            return
+
+        if strategy == "http":
+            result = await self._http_bootstrap.fetch_tokens_and_bundles(self._browser_bootstrap)
+            self._apply_runtime_tokens(result.tokens)
+            await self._extract_doc_ids_from_bundles(result.js_urls)
+            self._persist_tokens()
+            return
+
+        # auto: HTTP first, browser fallback
+        try:
+            result = await self._http_bootstrap.fetch_tokens_and_bundles(self._browser_bootstrap)
+            self._apply_runtime_tokens(result.tokens)
+            await self._extract_doc_ids_from_bundles(result.js_urls)
+            self._persist_tokens()
+            return
+        except BootstrapError:
+            logger.info("[refresh] HTTP refresh failed; falling back to browser")
+
+        result = await self._browser_bootstrap.fetch_tokens_and_bundles()
+        self._apply_runtime_tokens(result.tokens)
+        await self._extract_doc_ids_from_bundles(result.js_urls)
         self._persist_tokens()
 
     async def _extract_doc_ids_from_bundles(self, js_urls: list[str]):
@@ -206,9 +232,10 @@ class ThreadsScraper:
     def _normalize_country(country: Optional[str]) -> Optional[str]:
         if country is None or country.strip().lower() == "world":
             return None
+
         value = country.strip().upper()
-        if not re.fullmatch(r"[A-Z]{2}", value):
-            raise ValueError('country must be "world" or a 2-letter code, e.g. "ID"')
+        if pycountry.countries.get(alpha_2=value) is None:
+            raise ValueError(f'invalid ISO 3166-1 alpha-2 country code: {value!r}')
         return value
 
     def _apply_feed_country(self, variables: dict[str, Any], country: Optional[str]) -> None:

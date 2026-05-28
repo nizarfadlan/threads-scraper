@@ -60,13 +60,13 @@ class BrowserBootstrap:
     def __init__(self, base_url: str):
         self._base_url = base_url
 
-    async def fetch_tokens_and_bundles(self) -> tuple[TokenStore, list[str]]:
+    async def fetch_tokens_and_bundles(self) -> BootstrapResult:
         try:
             return await self._capture_tokens_and_bundles()
         except Exception as error:
             raise BootstrapError(f"browser bootstrap failed: {error}") from error
 
-    async def _capture_tokens_and_bundles(self) -> tuple[TokenStore, list[str]]:
+    async def _capture_tokens_and_bundles(self) -> BootstrapResult:
         from scrapling import StealthyFetcher
 
         StealthyFetcher.configure(huge_tree=True)
@@ -192,7 +192,7 @@ class BrowserBootstrap:
             len(captured_feed_requests),
         )
 
-        return tokens, js_urls
+        return BootstrapResult(tokens=tokens, js_urls=js_urls, source="browser")
 
     def _extract_tokens(
         self,

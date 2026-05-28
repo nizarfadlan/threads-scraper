@@ -10,8 +10,6 @@ from .exceptions import ConfigError
 
 DEFAULT_GRAPHQL_URL = "https://www.threads.com/graphql/query"
 DEFAULT_BASE_URL = "https://www.threads.com"
-DEFAULT_APP_ID = "238260118697367"
-DEFAULT_ASBD_ID = "359341"
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"

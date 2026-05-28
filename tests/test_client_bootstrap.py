@@ -47,7 +47,7 @@ class ClientBootstrapTests(unittest.IsolatedAsyncioTestCase):
             return_value=BootstrapResult(tokens=http_tokens, js_urls=["https://cdn/http.js"], source="http")
         )
         scraper._browser_bootstrap.fetch_tokens_and_bundles = AsyncMock(
-            return_value=(browser_tokens, ["https://cdn/browser.js"])
+            return_value=BootstrapResult(tokens=browser_tokens, js_urls=["https://cdn/browser.js"], source="browser")
         )
 
         tokens, js_urls = await scraper._bootstrap_tokens()
@@ -119,6 +119,18 @@ class ClientBootstrapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scraper.app_id, "configured-app")
         self.assertEqual(scraper.asbd_id, "configured-asbd")
         await scraper.close()
+
+    def test_country_normalization_accepts_world_and_iso_codes(self):
+        self.assertIsNone(ThreadsScraper._normalize_country(None))
+        self.assertIsNone(ThreadsScraper._normalize_country("world"))
+        self.assertEqual(ThreadsScraper._normalize_country("id"), "ID")
+        self.assertEqual(ThreadsScraper._normalize_country(" GB "), "GB")
+
+    def test_country_normalization_rejects_invalid_iso_codes(self):
+        for country in ("ZZ", "UK", "IDN", "1D"):
+            with self.subTest(country=country):
+                with self.assertRaisesRegex(ValueError, "ISO 3166-1 alpha-2"):
+                    ThreadsScraper._normalize_country(country)
 
 
 if __name__ == "__main__":

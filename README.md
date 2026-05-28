@@ -10,8 +10,9 @@ It is designed for maintainability, explicit configuration, and production-orien
 ## Key Capabilities
 
 - Fetch public logged-out Threads feed data with multi-page pagination.
+- Country filtering via standard ISO 3166-1 alpha-2 codes (validated with `pycountry`).
 - Capture runtime replay parameters (tokens, cookies, request metadata).
-- Refresh GraphQL `doc_id` values from JavaScript bundles.
+- Strategy-aware token and doc_id refresh (HTTP-first in `auto`, controlled fallback to browser).
 - Expand same-author thread continuations, including media in child posts.
 - Export OpenSearch-friendly post documents.
 - Optionally persist local session state to JSON.
@@ -111,13 +112,29 @@ ThreadsScraper(
 )
 ```
 
-`app_id` and `asbd_id` are public runtime header values observed from Threads web requests. They are optional: when omitted, the scraper can adopt them from captured runtime request headers during bootstrap. GraphQL document IDs are also public runtime values and may change over time.
+`app_id` and `asbd_id` are public runtime header values observed from Threads web requests.
+They are optional: when omitted, the scraper adopts them from captured runtime request headers
+during bootstrap. These values are not required to be static — the library discovers them automatically.
 
-## Bootstrap Strategies
+## Country Filtering
 
-- `auto` (default): try lightweight HTTP bootstrap, then fallback to browser bootstrap when replay state is incomplete.
-- `http`: use HTTP bootstrap only (lighter, but can miss pagination templates).
-- `browser`: always bootstrap through browser capture (more stable for pagination capture).
+The `country` parameter accepts ISO 3166-1 alpha-2 codes (e.g. `"ID"`, `"US"`, `"JP"`) — validated via `pycountry`. Pass `"world"` or `None` to disable country filtering.
+
+```python
+posts = await scraper.crawl_pages(pages=2, country="US")
+```
+
+Invalid codes raise `ValueError` immediately.
+
+## Bootstrap and Refresh Strategies
+
+Bootstrap and token/doc_id refresh both respect the configured strategy:
+
+- `auto` (default): HTTP-first bootstrap and refresh, with browser fallback only when replay state is incomplete or HTTP fails.
+- `http`: HTTP-only — lighter, but will raise errors if HTTP bootstrap cannot provide complete replay state.
+- `browser`: always use browser capture — more resource-heavy but captures the richest replay state.
+
+Refresh is triggered automatically on auth failures (401/403), expired doc_ids, or GraphQL execution errors.
 
 ## Authenticated Mode and Session Persistence
 
