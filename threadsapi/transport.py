@@ -17,7 +17,7 @@ from .session import TokenStore
 
 logger = logging.getLogger(__name__)
 
-RefreshReason = Literal["auth", "doc_id", "execution_error"]
+RefreshReason = Literal["auth", "doc_id"]
 
 
 class GraphQLTransport:
@@ -207,7 +207,13 @@ class GraphQLTransport:
                 await self.refresh_callback("doc_id")
                 continue
 
-            logger.warning("[gql] GraphQL error for %s: %s", friendly_name, head)
+            logger.warning(
+                "[gql] GraphQL error for %s: %s | errors=%s | variables=%s",
+                friendly_name,
+                head,
+                json.dumps(errors, ensure_ascii=False),
+                json.dumps(variables, ensure_ascii=False, default=str),
+            )
 
             if self._is_retryable_graphql_error(head):
                 last_error = self._rate_limit_error(friendly_name, head)
@@ -215,11 +221,6 @@ class GraphQLTransport:
                     await self._sleep_before_retry(attempt)
                     continue
                 raise last_error
-
-            if "execution error" in head.lower():
-                logger.info("[gql] Execution error for %s; refreshing state", friendly_name)
-                await self.refresh_callback("execution_error")
-                continue
 
             raise self._graphq_error(friendly_name, head)
 

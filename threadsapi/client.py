@@ -187,10 +187,12 @@ class ThreadsScraper:
         # auto: HTTP first, browser fallback
         try:
             result = await self._http_bootstrap.fetch_tokens_and_bundles(self._browser_bootstrap)
-            self._apply_runtime_tokens(result.tokens)
-            await self._extract_doc_ids_from_bundles(result.js_urls)
-            self._persist_tokens()
-            return
+            if self._supports_http_bootstrap(result.tokens):
+                self._apply_runtime_tokens(result.tokens)
+                await self._extract_doc_ids_from_bundles(result.js_urls)
+                self._persist_tokens()
+                return
+            logger.info("[refresh] HTTP refresh incomplete; falling back to browser")
         except BootstrapError:
             logger.info("[refresh] HTTP refresh failed; falling back to browser")
 
