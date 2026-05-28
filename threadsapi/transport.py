@@ -29,8 +29,8 @@ class GraphQLTransport:
         graphql_url: str,
         semaphore: asyncio.Semaphore,
         refresh_callback: Callable[[], Awaitable[None]],
-        app_id: str,
-        asbd_id: str,
+        app_id: str | None,
+        asbd_id: str | None,
         base_url: str,
         retry_policy: RetryPolicy | None = None,
     ):
@@ -74,6 +74,17 @@ class GraphQLTransport:
         logger.info("[gql] HTTP %s for %s; refreshing tokens", response_status, friendly_name)
         await self.refresh_callback()
 
+    @staticmethod
+    def _captured_header(source: dict[str, str], name: str) -> str | None:
+        value = httpx.Headers(source).get(name)
+        return value if isinstance(value, str) and value else None
+
+    def _adopt_runtime_headers(self, source: dict[str, str]) -> None:
+        if self.app_id is None and (app_id := self._captured_header(source, "X-IG-App-ID")):
+            self.app_id = app_id
+        if self.asbd_id is None and (asbd_id := self._captured_header(source, "X-ASBD-ID")):
+            self.asbd_id = asbd_id
+
     def _build_headers(
         self,
         friendly_name: str,
@@ -88,6 +99,10 @@ class GraphQLTransport:
             headers.update(request_headers)
             headers["X-FB-Friendly-Name"] = friendly_name
             headers["X-FB-LSD"] = self.tokens.lsd
+        if self.app_id:
+            headers["X-IG-App-ID"] = self.app_id
+        if self.asbd_id:
+            headers["X-ASBD-ID"] = self.asbd_id
         return headers
 
     def _build_params(
@@ -209,14 +224,18 @@ class GraphQLTransport:
 
     def apply_runtime_tokens(self, tokens: TokenStore) -> None:
         self.set_tokens(tokens)
+        self._adopt_runtime_headers(tokens.feed_seed_headers)
+        self._adopt_runtime_headers(tokens.feed_pagination_headers)
         cookie_header = "; ".join(f"{key}={value}" for key, value in tokens.cookies.items())
         headers = {
             "X-FB-LSD": tokens.lsd,
-            "X-ASBD-ID": self.asbd_id,
-            "X-IG-App-ID": self.app_id,
             "Referer": f"{self.base_url}/",
             "Origin": self.base_url,
         }
+        if self.asbd_id:
+            headers["X-ASBD-ID"] = self.asbd_id
+        if self.app_id:
+            headers["X-IG-App-ID"] = self.app_id
         if tokens.csrf_token:
             headers["X-CSRFToken"] = tokens.csrf_token
         if cookie_header:

@@ -31,6 +31,12 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             ScraperConfig(base_url="threads")
 
+    def test_optional_app_headers_default_to_none(self):
+        config = ScraperConfig()
+
+        self.assertIsNone(config.app_id)
+        self.assertIsNone(config.asbd_id)
+
     def test_retry_policy_validation(self):
         with self.assertRaises(ConfigError):
             RetryPolicy(max_retries=-1)

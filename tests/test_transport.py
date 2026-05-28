@@ -75,6 +75,81 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TransportError):
             await self.transport.gql_request("feed_logged_out", "TestQuery", {"x": 1})
 
+    async def test_omitted_app_headers_are_adopted_from_captured_request(self):
+        transport = GraphQLTransport(
+            client=self.client,
+            registry=self.registry,
+            tokens=self.tokens,
+            graphql_url="https://threads.example/graphql/query",
+            semaphore=asyncio.Semaphore(1),
+            refresh_callback=self.refresh_callback,
+            app_id=None,
+            asbd_id=None,
+            base_url="https://threads.example",
+        )
+        tokens = TokenStore(
+            lsd="abc",
+            feed_pagination_headers={
+                "x-iG-aPp-iD": "runtime-app",
+                "X-AsBd-Id": "runtime-asbd",
+            },
+        )
+
+        transport.apply_runtime_tokens(tokens)
+
+        self.assertEqual(transport.app_id, "runtime-app")
+        self.assertEqual(transport.asbd_id, "runtime-asbd")
+        self.assertEqual(self.client.headers["X-IG-App-ID"], "runtime-app")
+        self.assertEqual(self.client.headers["X-ASBD-ID"], "runtime-asbd")
+
+    async def test_configured_app_headers_are_not_overwritten_by_runtime_capture(self):
+        transport = GraphQLTransport(
+            client=self.client,
+            registry=self.registry,
+            tokens=self.tokens,
+            graphql_url="https://threads.example/graphql/query",
+            semaphore=asyncio.Semaphore(1),
+            refresh_callback=self.refresh_callback,
+            app_id="configured-app",
+            asbd_id="configured-asbd",
+            base_url="https://threads.example",
+        )
+        tokens = TokenStore(
+            lsd="abc",
+            feed_pagination_headers={
+                "x-ig-app-id": "runtime-app",
+                "x-asbd-id": "runtime-asbd",
+            },
+        )
+
+        transport.apply_runtime_tokens(tokens)
+
+        self.assertEqual(transport.app_id, "configured-app")
+        self.assertEqual(transport.asbd_id, "configured-asbd")
+        self.assertEqual(self.client.headers["X-IG-App-ID"], "configured-app")
+        self.assertEqual(self.client.headers["X-ASBD-ID"], "configured-asbd")
+
+    async def test_omitted_app_headers_are_not_sent_without_capture(self):
+        client = httpx.AsyncClient()
+        self.addAsyncCleanup(client.aclose)
+        transport = GraphQLTransport(
+            client=client,
+            registry=self.registry,
+            tokens=self.tokens,
+            graphql_url="https://threads.example/graphql/query",
+            semaphore=asyncio.Semaphore(1),
+            refresh_callback=self.refresh_callback,
+            app_id=None,
+            asbd_id=None,
+            base_url="https://threads.example",
+        )
+
+        transport.apply_runtime_tokens(TokenStore(lsd="abc"))
+        headers = transport._build_headers("TestQuery", None)
+
+        self.assertNotIn("X-IG-App-ID", headers)
+        self.assertNotIn("X-ASBD-ID", headers)
+
 
 if __name__ == "__main__":
     unittest.main()

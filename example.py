@@ -19,6 +19,7 @@ async def main() -> None:
         posts = await scraper.crawl_pages(
             pages=3,
             country="ID",
+            enrich_counts=False,
             include_full_thread=True,
         )
 

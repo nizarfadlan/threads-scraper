@@ -52,8 +52,8 @@ class ScraperConfig:
     persist_session: bool = False
     base_url: str = DEFAULT_BASE_URL
     graphql_url: str = DEFAULT_GRAPHQL_URL
-    app_id: str = DEFAULT_APP_ID
-    asbd_id: str = DEFAULT_ASBD_ID
+    app_id: str | None = None
+    asbd_id: str | None = None
     user_agent: str = DEFAULT_USER_AGENT
     timeout_seconds: float = 30.0
     retry: RetryPolicy = RetryPolicy()
@@ -61,6 +61,8 @@ class ScraperConfig:
     def __post_init__(self) -> None:
         mode = self.mode.strip().lower()
         strategy = self.bootstrap_strategy.strip().lower()
+        app_id = _normalize_optional_text(self.app_id)
+        asbd_id = _normalize_optional_text(self.asbd_id)
 
         if mode not in {"anonymous", "authenticated"}:
             raise ConfigError('mode must be one of: "anonymous", "authenticated"')
@@ -70,10 +72,6 @@ class ScraperConfig:
             raise ConfigError("concurrent must be > 0")
         if self.timeout_seconds <= 0:
             raise ConfigError("timeout_seconds must be > 0")
-        if not self.app_id.strip():
-            raise ConfigError("app_id must not be empty")
-        if not self.asbd_id.strip():
-            raise ConfigError("asbd_id must not be empty")
         if not self.user_agent.strip():
             raise ConfigError("user_agent must not be empty")
 
@@ -86,6 +84,8 @@ class ScraperConfig:
         object.__setattr__(self, "mode", mode)
         object.__setattr__(self, "bootstrap_strategy", strategy)
         object.__setattr__(self, "base_url", self.base_url.rstrip("/"))
+        object.__setattr__(self, "app_id", app_id)
+        object.__setattr__(self, "asbd_id", asbd_id)
 
     @classmethod
     def from_env(cls, prefix: str = "THREADSAPI_") -> ScraperConfig:
@@ -171,6 +171,13 @@ class ScraperConfig:
 
         payload = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
         return cls.from_dict(payload)
+
+
+def _normalize_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip()
+    return normalized or None
 
 
 def _validate_url(name: str, value: str) -> None:

@@ -13,8 +13,6 @@ import httpx
 from .bootstrap import BrowserBootstrap, HttpBootstrap, PersistentBootstrap
 from .exceptions import BootstrapError
 from .config import (
-    DEFAULT_APP_ID,
-    DEFAULT_ASBD_ID,
     DEFAULT_BASE_URL,
     DEFAULT_GRAPHQL_URL,
     DEFAULT_USER_AGENT,
@@ -38,8 +36,8 @@ class ThreadsScraper:
         persist_session: bool = False,
         base_url: str = DEFAULT_BASE_URL,
         graphql_url: str = DEFAULT_GRAPHQL_URL,
-        app_id: str = DEFAULT_APP_ID,
-        asbd_id: str = DEFAULT_ASBD_ID,
+        app_id: str | None = None,
+        asbd_id: str | None = None,
         user_agent: str = DEFAULT_USER_AGENT,
         timeout_seconds: float = 30,
         config: ScraperConfig | None = None,
@@ -86,9 +84,11 @@ class ThreadsScraper:
             "Sec-Fetch-Dest": "empty",
             "Sec-Fetch-Mode": "cors",
             "Sec-Fetch-Site": "same-origin",
-            "X-IG-App-ID": self.app_id,
-            "X-ASBD-ID": self.asbd_id,
         }
+        if self.app_id:
+            headers_base["X-IG-App-ID"] = self.app_id
+        if self.asbd_id:
+            headers_base["X-ASBD-ID"] = self.asbd_id
 
         self._client = httpx.AsyncClient(
             headers=headers_base,
@@ -123,6 +123,8 @@ class ThreadsScraper:
     def _apply_runtime_tokens(self, tokens: TokenStore) -> None:
         self.tokens = tokens
         self._transport.apply_runtime_tokens(tokens)
+        self.app_id = self._transport.app_id
+        self.asbd_id = self._transport.asbd_id
 
     async def _bootstrap_tokens(self) -> tuple[TokenStore, list[str]]:
         if self._persistent_bootstrap:

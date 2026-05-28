@@ -104,14 +104,14 @@ ThreadsScraper(
     persist_session=False,
     base_url="https://www.threads.com",
     graphql_url="https://www.threads.com/graphql/query",
-    app_id="238260118697367",
-    asbd_id="359341",
+    app_id=None,
+    asbd_id=None,
     user_agent="...",
     timeout_seconds=30,
 )
 ```
 
-`app_id`, `asbd_id`, and GraphQL document IDs are public runtime values observed from web requests. They are configurable because platform values can change over time.
+`app_id` and `asbd_id` are public runtime header values observed from Threads web requests. They are optional: when omitted, the scraper can adopt them from captured runtime request headers during bootstrap. GraphQL document IDs are also public runtime values and may change over time.
 
 ## Bootstrap Strategies
 
@@ -167,7 +167,14 @@ Run tests:
 
 ```bash
 uv run python -m unittest discover -s tests -p "test_*.py"
-uv run python -m py_compile threadsapi/*.py tests/test_*.py example.py
+uv run python -m py_compile threadsapi/*.py tests/test_*.py example.py scripts/test_countries.py
+```
+
+Test country availability quickly:
+
+```bash
+uv run python scripts/test_countries.py
+uv run python scripts/test_countries.py ID US JP world --per-page 3
 ```
 
 ## Project Structure

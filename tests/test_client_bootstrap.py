@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock
 
 from threadsapi.bootstrap import BootstrapResult
 from threadsapi.client import ThreadsScraper
+from threadsapi.config import ScraperConfig
 from threadsapi.exceptions import BootstrapError
 from threadsapi.session import TokenStore
 
@@ -85,6 +86,38 @@ class ClientBootstrapTests(unittest.IsolatedAsyncioTestCase):
             await scraper._bootstrap_tokens()
 
         scraper._browser_bootstrap.fetch_tokens_and_bundles.assert_not_called()
+        await scraper.close()
+
+    async def test_runtime_headers_fill_optional_app_ids(self):
+        scraper = ThreadsScraper(config=ScraperConfig(app_id=None, asbd_id=None))
+        tokens = TokenStore(
+            lsd="browser-lsd",
+            feed_pagination_headers={
+                "x-ig-app-id": "runtime-app",
+                "x-asbd-id": "runtime-asbd",
+            },
+        )
+
+        scraper._apply_runtime_tokens(tokens)
+
+        self.assertEqual(scraper.app_id, "runtime-app")
+        self.assertEqual(scraper.asbd_id, "runtime-asbd")
+        await scraper.close()
+
+    async def test_runtime_headers_do_not_replace_configured_app_ids(self):
+        scraper = ThreadsScraper(config=ScraperConfig(app_id="configured-app", asbd_id="configured-asbd"))
+        tokens = TokenStore(
+            lsd="browser-lsd",
+            feed_pagination_headers={
+                "x-ig-app-id": "runtime-app",
+                "x-asbd-id": "runtime-asbd",
+            },
+        )
+
+        scraper._apply_runtime_tokens(tokens)
+
+        self.assertEqual(scraper.app_id, "configured-app")
+        self.assertEqual(scraper.asbd_id, "configured-asbd")
         await scraper.close()
 
 
