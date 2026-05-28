@@ -1,5 +1,16 @@
 from __future__ import annotations
 
+from .client import ThreadsScraper
+from .config import RetryPolicy, ScraperConfig
+from .exceptions import (
+    BootstrapError,
+    ConfigError,
+    GraphQLDecodeError,
+    RateLimitError,
+    ThreadsAPIError,
+    TransportError,
+)
+
 __all__ = [
     "ThreadsScraper",
     "ScraperConfig",
@@ -11,30 +22,3 @@ __all__ = [
     "GraphQLDecodeError",
     "RateLimitError",
 ]
-
-
-def __getattr__(name: str):
-    if name == "ThreadsScraper":
-        from .client import ThreadsScraper
-
-        return ThreadsScraper
-    if name == "ScraperConfig":
-        from .config import ScraperConfig
-
-        return ScraperConfig
-    if name == "RetryPolicy":
-        from .config import RetryPolicy
-
-        return RetryPolicy
-    if name in {
-        "ThreadsAPIError",
-        "ConfigError",
-        "BootstrapError",
-        "TransportError",
-        "GraphQLDecodeError",
-        "RateLimitError",
-    }:
-        from . import exceptions
-
-        return getattr(exceptions, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
