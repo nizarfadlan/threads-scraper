@@ -476,11 +476,11 @@ class ThreadsScraper:
             pk = post.get("pk")
             info = post.get("text_post_app_info", {})
             result[pk] = {
-                "like_count": post.get("like_count", 0),
-                "reply_count": info.get("direct_reply_count", 0),
-                "repost_count": info.get("repost_count", 0),
-                "reshare_count": info.get("reshare_count", 0),
-                "quote_count": info.get("quote_count", 0),
+                "likes": post.get("like_count", 0),
+                "replies": info.get("direct_reply_count", 0),
+                "reposts": info.get("repost_count", 0),
+                "reshares": info.get("reshare_count", 0),
+                "quotes": info.get("quote_count", 0),
             }
         return result
 
@@ -542,7 +542,7 @@ class ThreadsScraper:
                         }
 
                         item_key = (
-                            expanded_post.get("thread_item_key")
+                            (expanded_post.get("thread") or {}).get("item_key")
                             or expanded_post.get("id")
                             or expanded_post.get("url")
                         )

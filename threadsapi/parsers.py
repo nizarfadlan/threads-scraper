@@ -253,14 +253,6 @@ class ThreadsParsers:
         return f"{self.base_url}/t/{code}"
 
     @staticmethod
-    def _detect_primary_media_kind(images: list[str], video_urls: list[str]) -> str:
-        if video_urls:
-            return "video"
-        if images:
-            return "image"
-        return "text"
-
-    @staticmethod
     def _to_iso_datetime(timestamp: Any) -> Optional[str]:
         if timestamp in (None, ""):
             return None
@@ -284,89 +276,44 @@ class ThreadsParsers:
     ) -> dict[str, Any]:
         post_id = post.get("pk")
         code = post.get("code")
-        url = self._build_permalink(code)
-        thread_item_label = f"{item_index}/{item_total}" if item_total > 1 else None
-        thread_item_key = f"{thread_pk or post_id}:{item_index}/{item_total}"
         timestamp = post.get("taken_at")
-        taken_at_iso = self._to_iso_datetime(timestamp)
         video_urls = video_info["video_urls"]
-        primary_media_kind = self._detect_primary_media_kind(images, video_urls)
-
-        media = {
-            "kind": primary_media_kind,
-            "type_code": post.get("media_type"),
-            "has_image": bool(images),
-            "has_video": video_info["has_video"],
-            "image_urls": images,
-            "video_urls": video_urls,
-            "thumbnail_urls": video_info["thumbnail_urls"],
-            "video_duration": video_info["video_duration"],
-            "primary_image_url": images[0] if images else None,
-            "primary_video_url": video_urls[0] if video_urls else None,
-        }
-
-        thread_part = {
-            "thread_id": thread_pk,
-            "item_index": item_index,
-            "item_total": item_total,
-            "item_label": thread_item_label,
-            "item_key": thread_item_key,
-            "is_multi_item": item_total > 1,
-        }
-
-        engagement = {
-            "like_count": post.get("like_count") or 0,
-            "reply_count": info.get("direct_reply_count") or 0,
-            "repost_count": info.get("repost_count") or 0,
-            "reshare_count": info.get("reshare_count") or 0,
-            "quote_count": info.get("quote_count") or 0,
-        }
-
-        author = {
-            "id": user.get("pk") or user.get("id"),
-            "username": user.get("username"),
-            "full_name": user.get("full_name"),
-            "is_verified": user.get("is_verified", False),
-            "profile_pic_url": user.get("profile_pic_url"),
-        }
 
         return {
             "id": post_id,
-            "post_id": post_id,
-            "thread_item_key": thread_item_key,
             "code": code,
-            "url": url,
-            "text": text,
-            "content_text": text,
-            "media_type": post.get("media_type"),
-            "primary_media_kind": primary_media_kind,
-            "taken_at": timestamp,
-            "taken_at_iso": taken_at_iso,
-            "author": author,
-            "username": author["username"],
-            "full_name": author["full_name"],
-            "is_verified": author["is_verified"],
-            "engagement": engagement,
-            "like_count": engagement["like_count"],
-            "reply_count": engagement["reply_count"],
-            "repost_count": engagement["repost_count"],
-            "reshare_count": engagement["reshare_count"],
-            "quote_count": engagement["quote_count"],
-            "images": images,
-            "video_urls": video_urls,
-            "has_video": video_info["has_video"],
-            "video_duration": video_info["video_duration"],
-            "quoted": quoted,
-            "media": media,
-            "thread_id": thread_pk,
-            "thread_item_index": item_index,
-            "thread_item_total": item_total,
-            "thread_item_label": thread_item_label,
-            "thread_part": thread_part,
-            "indexing": {
-                "document_type": "threads_post",
-                "routing_key": thread_pk or post_id,
-                "content_hash_basis": f"{post_id}:{timestamp}:{item_index}/{item_total}",
+            "url": self._build_permalink(code),
+            "taken_at": self._to_iso_datetime(timestamp),
+            "taken_at_epoch": timestamp,
+            "text": text or None,
+            "media": {
+                "kind": video_info["has_video"] and "video" or (images and "image" or "text"),
+                "type_code": post.get("media_type"),
+                "images": images or None,
+                "videos": video_urls or None,
+                "video_duration": video_info["video_duration"],
+            },
+            "author": {
+                "id": user.get("pk") or user.get("id"),
+                "username": user.get("username"),
+                "full_name": user.get("full_name"),
+                "is_verified": user.get("is_verified", False),
+                "profile_pic_url": user.get("profile_pic_url"),
+            },
+            "engagement": {
+                "likes": post.get("like_count") or 0,
+                "replies": info.get("direct_reply_count") or 0,
+                "reposts": info.get("repost_count") or 0,
+                "reshares": info.get("reshare_count") or 0,
+                "quotes": info.get("quote_count") or 0,
+            },
+            "quoted_post": quoted,
+            "thread": {
+                "id": thread_pk or post_id,
+                "item_index": item_index,
+                "item_total": item_total,
+                "item_key": f"{thread_pk or post_id}:{item_index}/{item_total}",
+                "is_multi_item": item_total > 1,
             },
         }
 

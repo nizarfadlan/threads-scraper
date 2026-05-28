@@ -91,7 +91,8 @@ class ParserTests(unittest.TestCase):
 
         self.assertEqual(len(posts), 1)
         self.assertEqual(posts[0]["id"], "p1")
-        self.assertEqual(posts[0]["thread_item_label"], None)
+        self.assertEqual(posts[0]["thread"]["item_index"], 1)
+        self.assertEqual(posts[0]["thread"]["item_total"], 1)
         self.assertEqual(cursor, "CURSOR_1")
 
     def test_parse_detail_thread_filters_same_author_and_keeps_media(self):
@@ -159,9 +160,10 @@ class ParserTests(unittest.TestCase):
         posts = self.parsers.parse_detail_thread_posts(payload, "1")
 
         self.assertEqual([post["id"] for post in posts], ["1", "2"])
-        self.assertEqual(posts[1]["primary_media_kind"], "video")
-        self.assertIn("https://video.example/clip.mp4", posts[1]["video_urls"])
-        self.assertEqual(posts[1]["thread_item_label"], "2/2")
+        self.assertEqual(posts[1]["media"]["kind"], "video")
+        self.assertIn("https://video.example/clip.mp4", posts[1]["media"]["videos"])
+        self.assertEqual(posts[1]["thread"]["item_index"], 2)
+        self.assertEqual(posts[1]["thread"]["item_total"], 2)
 
 
 if __name__ == "__main__":
