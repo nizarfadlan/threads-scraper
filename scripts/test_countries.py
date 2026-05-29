@@ -20,10 +20,13 @@ async def run_country_checks(countries: list[str], per_page: int) -> None:
                     include_full_thread=False,
                 )
                 print(f"{country:>5} -> OK ({len(posts)} posts)")
+                print(f"{country:>5} -> Sample post: {posts[0] if posts else 'N/A'}")
             except TransportError as error:
                 print(f"{country:>5} -> FAIL ({error})")
             except Exception as error:
                 print(f"{country:>5} -> ERROR ({type(error).__name__}: {error})")
+            finally:
+                print("\n" + "-" * 40 + "\n")
 
 
 def parse_args() -> argparse.Namespace:

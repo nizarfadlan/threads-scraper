@@ -11,7 +11,7 @@ import httpx
 import pycountry
 
 from .bootstrap import BrowserBootstrap, HttpBootstrap, PersistentBootstrap
-from .exceptions import BootstrapError
+from .exceptions import BootstrapError, TransportError
 from .config import (
     DEFAULT_BASE_URL,
     DEFAULT_GRAPHQL_URL,
@@ -516,7 +516,13 @@ class ThreadsScraper:
             seen_cursors: set[str] = set()
 
             while True:
-                data = await self.fetch_feed(cursor=cursor, first=first_per_page, country=country)
+                try:
+                    data = await self.fetch_feed(cursor=cursor, first=first_per_page, country=country)
+                except TransportError as error:
+                    if "execution error" in str(error).lower():
+                        logger.info("[crawl] Country %s not supported by server; returning empty", normalized_country)
+                        return all_posts
+                    raise
                 posts = self.parse_posts(data)
                 next_cursor = self.get_next_cursor(data)
                 scraped_at = datetime.now(timezone.utc).isoformat()
