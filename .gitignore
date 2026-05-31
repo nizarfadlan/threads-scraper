@@ -1,6 +1,9 @@
 __pycache__
 .venv
-.env
+.env*
+!.env.example
+threadsapi*.yaml
+!threadsapi.example.yaml
 *.session.json
 threads-session*.json
 session.local.json
@@ -8,3 +11,5 @@ dist/
 build/
 *.egg-info/
 output.json
+*_log.txt
+*.log

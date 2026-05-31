@@ -54,7 +54,6 @@ from threadsapi import ScraperConfig, ThreadsScraper
 
 config = ScraperConfig(
     concurrent=3,
-    mode="anonymous",
     bootstrap_strategy="auto",
 )
 
@@ -99,8 +98,8 @@ See [`threadsapi.example.yaml`](threadsapi.example.yaml) for a complete configur
 ```python
 ThreadsScraper(
     concurrent=3,
-    mode="anonymous",                 # "anonymous" | "authenticated"
     bootstrap_strategy="auto",        # "auto" | "http" | "browser"
+    auth_strategy="session",          # "session" | "direct" | "auto"; inferred as "direct" when login credentials are provided
     session_path="threads-session.json",
     persist_session=False,
     base_url="https://www.threads.com",
@@ -109,8 +108,14 @@ ThreadsScraper(
     asbd_id=None,
     user_agent="...",
     timeout_seconds=30,
+    browser_headless=True,
+    login_username=None,
+    login_password=None,
+    login_two_factor_code=None,
 )
 ```
+
+You normally do not need to set `mode`. Without login credentials the scraper starts anonymous; with username/password it switches to authenticated direct login automatically.
 
 `app_id` and `asbd_id` are public runtime header values observed from Threads web requests.
 They are optional: when omitted, the scraper adopts them from captured runtime request headers
@@ -124,7 +129,7 @@ The `country` parameter accepts ISO 3166-1 alpha-2 codes (e.g. `"ID"`, `"US"`, `
 posts = await scraper.crawl_pages(pages=2, country="US")
 ```
 
-Invalid codes raise `ValueError` immediately.
+Invalid codes raise `ValueError` immediately. A valid ISO country may still return no public feed content from Threads; treat that as `NO CONTENT`, not as invalid input.
 
 ## Bootstrap and Refresh Strategies
 
@@ -136,17 +141,39 @@ Bootstrap and token/doc_id refresh both respect the configured strategy:
 
 Refresh is triggered automatically on auth failures (401/403), expired doc_ids, or GraphQL execution errors.
 
-## Authenticated Mode and Session Persistence
+## Direct Web Login and Session Persistence
 
-- This library does **not** automate username/password login.
-- Authenticated mode expects a pre-existing local session/token JSON file.
-- When `persist_session=True`, refreshed runtime state is saved back to `session_path`.
+For this GraphQL scraper, “login to Threads” means capturing an authenticated Threads web session and reusing the resulting cookies/runtime replay state for `threads.com/graphql/query`.
 
-Example:
+Direct web login posts username/password to Threads web login endpoints. It uses safe password encryption when key material is discoverable from Threads page/JS bundles, handles `two_factor_required`, and persists only authenticated web cookies/tokens — never the password or 2FA code.
+
+The mobile Instagram Bloks login endpoint returns a mobile bearer token (`Bearer IGT:2:<token>`). That token is for mobile private API requests and does not provide the web cookies, `lsd`, `fb_dtsg`, headers, doc IDs, or captured variables required by this GraphQL replay client.
+
+```python
+from threadsapi import ThreadsScraper, TwoFactorRequired
+
+scraper = ThreadsScraper(
+    bootstrap_strategy="auto",
+    session_path="threads-session.json",
+    persist_session=True,
+    login_username="your_username",
+    login_password="your_password",
+    login_two_factor_code=None,  # set to auto-submit or leave None
+)
+
+try:
+    await scraper.init()
+except TwoFactorRequired as exc:
+    code = input("2FA code: ")
+    await scraper.complete_two_factor(exc.challenge, code)
+
+await scraper.close()
+```
+
+After the session is saved, reuse it normally. The persisted authenticated session is preferred automatically when it is still fresh:
 
 ```python
 async with ThreadsScraper(
-    mode="authenticated",
     bootstrap_strategy="auto",
     session_path="threads-session.json",
     persist_session=True,
@@ -154,19 +181,53 @@ async with ThreadsScraper(
     posts = await scraper.crawl_pages(pages=2, include_full_thread=True)
 ```
 
+From the TUI:
+
+```bash
+uv sync --extra tui
+uv run python scripts/tui.py
+```
+
+Open `Config & Info`, set the session path, enter username/password, then click `Direct Login`. If Threads requires 2FA, enter the code and click `Verify 2FA`. Use `Cancel Login` to stop an active login attempt.
+
+To validate login, check `Config & Info`: authenticated sessions show `Mode: authenticated` and `Auth cookies: yes`. You can also use `Account Search`; search uses logged-in GraphQL variables, while public feed alone is not a login proof because it can work anonymously.
+
+From environment or YAML, credentials are enough to enable direct authenticated login:
+
+```bash
+THREADSAPI_USERNAME=your_username
+THREADSAPI_PASSWORD=your_password
+```
+
+```yaml
+login:
+  username: your_username
+  password: your_password
+```
+
+Limitations:
+- Password encryption depends on runtime key material in Threads web JS; raises `PasswordEncryptionUnavailable` when keys cannot be found.
+- Endpoint shape may change; this is experimental and may break without notice.
+- Direct login failures never fall back to anonymous scraping.
+
 ## Error Model
 
 ThreadsAPI uses typed exceptions for explicit handling:
 
 - `ConfigError`: invalid runtime configuration
 - `BootstrapError`: failed HTTP/browser bootstrap
+- `AuthenticationError`: direct web login failed
+- `InvalidCredentialsError`: username/password rejected
+- `TwoFactorRequired`: login requires 2FA (carries a `challenge` for `complete_two_factor()`)
+- `TwoFactorError`: 2FA verification failed
+- `PasswordEncryptionUnavailable`: safe password encryption could not be performed
 - `TransportError`: terminal GraphQL transport failure
 - `GraphQLDecodeError`: non-JSON or invalid GraphQL response body
 - `RateLimitError`: retry budget exhausted for retryable rate-limit responses
 
 ## Security Notes
 
-Session JSON files may contain sensitive cookies/tokens:
+Session JSON files contain sensitive cookies/tokens after login:
 
 - Do not commit session files to Git.
 - Keep them in a secure local/private environment.
@@ -203,6 +264,7 @@ threadsapi/
 ├── session.py       # token/session model + JSON persistence
 ├── registry.py      # doc_id registry/discovery
 ├── bootstrap.py     # HTTP/browser/session bootstrap
+├── web_auth.py      # direct Threads web login + 2FA
 ├── transport.py     # GraphQL request lifecycle and retry handling
 └── parsers.py       # parsing and OpenSearch document mapping
 ```

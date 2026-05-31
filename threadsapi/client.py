@@ -16,8 +16,10 @@ from .config import (
     DEFAULT_BASE_URL,
     DEFAULT_GRAPHQL_URL,
     DEFAULT_USER_AGENT,
+    LoginConfig,
     ScraperConfig,
 )
+from .web_auth import DirectWebLoginBootstrap, TwoFactorChallenge
 from .parsers import ThreadsParsers
 from .registry import QueryRegistry
 from .session import JsonSessionStore, TokenStore
@@ -40,14 +42,29 @@ class ThreadsScraper:
         asbd_id: str | None = None,
         user_agent: str = DEFAULT_USER_AGENT,
         timeout_seconds: float = 30,
+        browser_headless: bool = True,
+        auth_strategy: str = "session",
+        login_username: str | None = None,
+        login_password: str | None = None,
+        login_two_factor_code: str | None = None,
         config: ScraperConfig | None = None,
     ):
+        login = None
+        if login_username or login_password or login_two_factor_code:
+            login = LoginConfig(
+                username=login_username,
+                password=login_password,
+                two_factor_code=login_two_factor_code,
+            )
         self.config = config or ScraperConfig(
             concurrent=concurrent,
             mode=mode,
             bootstrap_strategy=bootstrap_strategy,
+            auth_strategy=auth_strategy,
+            login=login,
             session_path=session_path,
             persist_session=persist_session,
+            browser_headless=browser_headless,
             base_url=base_url,
             graphql_url=graphql_url,
             app_id=app_id,
@@ -65,8 +82,10 @@ class ThreadsScraper:
         self.tokens = TokenStore(mode=self.config.mode)
         self.concurrent = self.config.concurrent
         self.bootstrap_strategy = self.config.bootstrap_strategy
+        self.auth_strategy = self.config.auth_strategy
         self.session_path = self.config.session_path
         self.persist_session = self.config.persist_session
+        self.browser_headless = self.config.browser_headless
 
         self._session_store = JsonSessionStore(self.session_path) if self.session_path else None
         self._persistent_bootstrap = (
@@ -97,7 +116,16 @@ class ThreadsScraper:
         )
 
         self._http_bootstrap = HttpBootstrap(self._client, self.base_url)
-        self._browser_bootstrap = BrowserBootstrap(self.base_url)
+        self._direct_web_login = DirectWebLoginBootstrap(
+            client=self._client,
+            base_url=self.base_url,
+            app_id=self.app_id,
+            asbd_id=self.asbd_id,
+        )
+        self._browser_bootstrap = BrowserBootstrap(
+            self.base_url,
+            headless=self.browser_headless,
+        )
         self._parsers = ThreadsParsers(base_url=self.base_url)
         self._transport = GraphQLTransport(
             client=self._client,
@@ -118,7 +146,7 @@ class ThreadsScraper:
 
     @staticmethod
     def _supports_http_bootstrap(tokens: TokenStore) -> bool:
-        return bool(tokens.lsd and tokens.feed_pagination_variables)
+        return tokens.has_replay_state
 
     def _apply_runtime_tokens(self, tokens: TokenStore) -> None:
         self.tokens = tokens
@@ -127,13 +155,25 @@ class ThreadsScraper:
         self.asbd_id = self._transport.asbd_id
 
     async def _bootstrap_tokens(self) -> tuple[TokenStore, list[str]]:
+        strategy = self.bootstrap_strategy.strip().lower()
+        auth_strategy = self.auth_strategy.strip().lower()
+        direct_login_requested = auth_strategy in {"direct", "auto"} and self.config.login
+
         if self._persistent_bootstrap:
             persisted = self._persistent_bootstrap.load()
             if persisted and persisted.tokens.is_fresh and persisted.tokens.has_replay_state:
-                logger.info("[bootstrap] Using local JSON session state")
-                return persisted.tokens, persisted.js_urls
+                if not direct_login_requested or persisted.tokens.mode == "authenticated":
+                    logger.info("[bootstrap] Using local JSON session state")
+                    return persisted.tokens, persisted.js_urls
+                logger.info("[bootstrap] Ignoring anonymous session for direct login")
 
-        strategy = self.bootstrap_strategy.strip().lower()
+        if direct_login_requested:
+            result = await self._direct_web_login.login(self._browser_bootstrap, self.config.login)
+            logger.info("[bootstrap] Using direct web login")
+            return result.tokens, result.js_urls
+
+        if auth_strategy == "direct":
+            raise BootstrapError("direct auth requires login config")
 
         if strategy in {"auto", "http"}:
             try:
@@ -169,6 +209,14 @@ class ThreadsScraper:
 
     async def _strategy_refresh(self, reason: RefreshReason) -> None:
         strategy = self.bootstrap_strategy.strip().lower()
+        auth_strategy = self.auth_strategy.strip().lower()
+
+        if auth_strategy in {"direct", "auto"} and self.config.login:
+            result = await self._direct_web_login.login(self._browser_bootstrap, self.config.login)
+            self._apply_runtime_tokens(result.tokens)
+            await self._extract_doc_ids_from_bundles(result.js_urls)
+            self._persist_tokens()
+            return
 
         if strategy == "browser":
             result = await self._browser_bootstrap.fetch_tokens_and_bundles()
@@ -203,6 +251,24 @@ class ThreadsScraper:
 
     async def _extract_doc_ids_from_bundles(self, js_urls: list[str]):
         await self._transport.extract_doc_ids_from_bundles(js_urls)
+
+    async def complete_two_factor(
+        self,
+        challenge: TwoFactorChallenge,
+        code: str,
+    ) -> TokenStore:
+        result = await self._direct_web_login.complete_two_factor(
+            self._browser_bootstrap,
+            challenge,
+            code,
+            self.config.login,
+        )
+        self._apply_runtime_tokens(result.tokens)
+        await self._extract_doc_ids_from_bundles(result.js_urls)
+        if not self.tokens.fetched_at:
+            self.tokens.fetched_at = time.time()
+        self._persist_tokens()
+        return self.tokens
 
     @staticmethod
     def _error_messages(response: dict) -> list[str]:

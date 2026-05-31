@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -57,16 +58,28 @@ class HttpBootstrap:
 class BrowserBootstrap:
     """Bootstraps replay state by capturing feed requests in a browser session."""
 
-    def __init__(self, base_url: str):
+    def __init__(
+        self,
+        base_url: str,
+        headless: bool = True,
+    ):
         self._base_url = base_url
+        self._headless = headless
 
     async def fetch_tokens_and_bundles(self) -> BootstrapResult:
         try:
-            return await self._capture_tokens_and_bundles()
+            return await self._capture_tokens_and_bundles(headless=self._headless)
+        except asyncio.CancelledError:
+            raise
+        except BootstrapError:
+            raise
         except Exception as error:
             raise BootstrapError(f"browser bootstrap failed: {error}") from error
 
-    async def _capture_tokens_and_bundles(self) -> BootstrapResult:
+    async def _capture_tokens_and_bundles(
+        self,
+        headless: bool,
+    ) -> BootstrapResult:
         from scrapling import StealthyFetcher
 
         StealthyFetcher.configure(huge_tree=True)
@@ -143,7 +156,7 @@ class BrowserBootstrap:
 
         page = await StealthyFetcher.async_fetch(
             self._base_url,
-            headless=True,
+            headless=headless,
             network_idle=False,
             page_setup=page_setup,
             page_action=page_action,
@@ -261,6 +274,8 @@ class BrowserBootstrap:
                     cookie_map[name] = raw_value
 
         store.cookies = cookie_map
+        if cookie_map.get("sessionid") or cookie_map.get("ds_user_id"):
+            store.mode = "authenticated"
         store.csrf_token = cookie_map.get("csrftoken", "")
         if not store.fb_dtsg:
             store.fb_dtsg = store.csrf_token

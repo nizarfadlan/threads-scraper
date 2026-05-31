@@ -1,19 +1,16 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 from urllib.parse import urlparse
 
 from .exceptions import ConfigError
 
 DEFAULT_GRAPHQL_URL = "https://www.threads.com/graphql/query"
 DEFAULT_BASE_URL = "https://www.threads.com"
-DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-)
+DEFAULT_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 
 
 @dataclass(slots=True, frozen=True)
@@ -42,12 +39,43 @@ class RetryPolicy:
 
 
 @dataclass(slots=True, frozen=True)
+class LoginConfig:
+    username: str | None = None
+    password: str | None = field(default=None, repr=False)
+    two_factor_code: str | None = field(default=None, repr=False)
+    verification_method: str = "3"
+    trust_signal: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "username", _normalize_optional_text(self.username))
+        object.__setattr__(self, "password", _normalize_optional_text(self.password))
+        object.__setattr__(self, "two_factor_code", _normalize_optional_text(self.two_factor_code))
+        object.__setattr__(
+            self,
+            "verification_method",
+            _normalize_optional_text(self.verification_method) or "3",
+        )
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> Self:
+        allowed_keys = {field_info.name for field_info in fields(cls)}
+        unknown_keys = sorted(key for key in payload.keys() if key not in allowed_keys)
+        if unknown_keys:
+            joined = ", ".join(unknown_keys)
+            raise ConfigError(f"unknown login config keys: {joined}")
+        return cls(**payload)
+
+
+@dataclass(slots=True, frozen=True)
 class ScraperConfig:
     concurrent: int = 3
     mode: str = "anonymous"
     bootstrap_strategy: str = "auto"
+    auth_strategy: str = "session"
+    login: LoginConfig | None = None
     session_path: str | None = None
     persist_session: bool = False
+    browser_headless: bool = True
     base_url: str = DEFAULT_BASE_URL
     graphql_url: str = DEFAULT_GRAPHQL_URL
     app_id: str | None = None
@@ -59,6 +87,10 @@ class ScraperConfig:
     def __post_init__(self) -> None:
         mode = self.mode.strip().lower()
         strategy = self.bootstrap_strategy.strip().lower()
+        auth_strategy = self.auth_strategy.strip().lower()
+        login = self.login
+        if isinstance(login, dict):
+            login = LoginConfig.from_dict(login)
         app_id = _normalize_optional_text(self.app_id)
         asbd_id = _normalize_optional_text(self.asbd_id)
 
@@ -66,6 +98,17 @@ class ScraperConfig:
             raise ConfigError('mode must be one of: "anonymous", "authenticated"')
         if strategy not in {"auto", "http", "browser"}:
             raise ConfigError('bootstrap_strategy must be one of: "auto", "http", "browser"')
+        if auth_strategy not in {"session", "direct", "auto"}:
+            raise ConfigError('auth_strategy must be one of: "session", "direct", "auto"')
+        has_login_credentials = isinstance(login, LoginConfig) and bool(login.username and login.password)
+        if has_login_credentials and auth_strategy == "session":
+            auth_strategy = "direct"
+        if auth_strategy == "direct" or has_login_credentials:
+            mode = "authenticated"
+        if auth_strategy == "direct" and (
+            not isinstance(login, LoginConfig) or not login.username or not login.password
+        ):
+            raise ConfigError('auth_strategy="direct" requires login.username and login.password')
         if self.concurrent <= 0:
             raise ConfigError("concurrent must be > 0")
         if self.timeout_seconds <= 0:
@@ -81,6 +124,8 @@ class ScraperConfig:
 
         object.__setattr__(self, "mode", mode)
         object.__setattr__(self, "bootstrap_strategy", strategy)
+        object.__setattr__(self, "auth_strategy", auth_strategy)
+        object.__setattr__(self, "login", login)
         object.__setattr__(self, "base_url", self.base_url.rstrip("/"))
         object.__setattr__(self, "app_id", app_id)
         object.__setattr__(self, "asbd_id", asbd_id)
@@ -100,10 +145,27 @@ class ScraperConfig:
                 payload["mode"] = value
             if (value := env("BOOTSTRAP_STRATEGY")):
                 payload["bootstrap_strategy"] = value
+            if (value := env("AUTH_STRATEGY")):
+                payload["auth_strategy"] = value
+            login_payload: dict[str, Any] = {}
+            if (value := env("USERNAME")):
+                login_payload["username"] = value
+            if (value := env("PASSWORD")):
+                login_payload["password"] = value
+            if (value := env("2FA_CODE")):
+                login_payload["two_factor_code"] = value
+            if (value := env("2FA_VERIFICATION_METHOD")):
+                login_payload["verification_method"] = value
+            if (value := env("TRUST_SIGNAL")):
+                login_payload["trust_signal"] = _parse_bool(value)
+            if login_payload:
+                payload["login"] = LoginConfig(**login_payload)
             if (value := env("SESSION_PATH")):
                 payload["session_path"] = value
             if (value := env("PERSIST_SESSION")):
                 payload["persist_session"] = _parse_bool(value)
+            if (value := env("BROWSER_HEADLESS")):
+                payload["browser_headless"] = _parse_bool(value)
             if (value := env("BASE_URL")):
                 payload["base_url"] = value
             if (value := env("GRAPHQL_URL")):
@@ -147,14 +209,20 @@ class ScraperConfig:
             joined = ", ".join(unknown_keys)
             raise ConfigError(f"unknown config keys: {joined}")
 
-        retry_raw = payload.get("retry")
+        normalized = dict(payload)
+
+        retry_raw = normalized.get("retry")
         if isinstance(retry_raw, dict):
-            normalized = dict(payload)
             normalized["retry"] = RetryPolicy(**retry_raw)
-            return normalized
-        if retry_raw is not None:
+        elif retry_raw is not None:
             raise ConfigError("retry must be a mapping when provided")
-        return payload
+
+        login_raw = normalized.get("login")
+        if isinstance(login_raw, dict):
+            normalized["login"] = LoginConfig.from_dict(login_raw)
+        elif login_raw is not None and not isinstance(login_raw, LoginConfig):
+            raise ConfigError("login must be a mapping when provided")
+        return normalized
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> ScraperConfig:

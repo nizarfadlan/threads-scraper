@@ -1,15 +1,27 @@
 concurrent: 3
-mode: anonymous
 bootstrap_strategy: auto
 session_path: threads-session.json
 persist_session: false
+
+# Optional direct web login. Username/password automatically enable authenticated direct login.
+# Prefer env/secrets injection; never commit real credentials.
+# login:
+#   username: your_username
+#   password: your_password
+#   two_factor_code: "123456"
+#   verification_method: "3"
+#   trust_signal: false
+
 base_url: https://www.threads.com
 graphql_url: https://www.threads.com/graphql/query
+
 # Optional: omit these to let runtime headers be adopted from captured web requests.
 # app_id: "238260118697367"
 # asbd_id: "359341"
-user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 timeout_seconds: 30
+
 retry:
   max_retries: 2
   base_backoff_seconds: 1.0

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import ClassVar, Optional
 
+import pycountry
 from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -26,22 +29,19 @@ from textual.widgets import (
 from textual.widget import Widget
 
 from .client import ThreadsScraper
-from .exceptions import TransportError
+from .config import LoginConfig, ScraperConfig
+from .exceptions import TransportError, TwoFactorRequired
+from .web_auth import TwoFactorChallenge
 
-# ── Constants ──────────────────────────────────────────────────────────────
+def _country_options() -> list[tuple[str, str]]:
+    countries = sorted(pycountry.countries, key=lambda c: c.name)
+    return [("World (no filter)", "world")] + [
+        (f"{country.name} ({country.alpha_2})", country.alpha_2)
+        for country in countries
+    ]
 
-POPULAR_COUNTRIES = [
-    ("Indonesia (ID)", "ID"),
-    ("United States (US)", "US"),
-    ("Japan (JP)", "JP"),
-    ("Brazil (BR)", "BR"),
-    ("United Kingdom (GB)", "GB"),
-    ("Singapore (SG)", "SG"),
-    ("Malaysia (MY)", "MY"),
-    ("China (CN)", "CN"),
-    ("World (no filter)", "world"),
-]
 
+COUNTRY_OPTIONS = _country_options()
 DEFAULT_COUNTRY_LIST = "ID,US,JP,SG,MY,BR,GB,CN,world"
 
 STRATEGY_OPTIONS = [
@@ -51,8 +51,6 @@ STRATEGY_OPTIONS = [
 ]
 
 
-# ── Helper Widget: Loading Overlay ────────────────────────────────────────
-
 class StatusBar(Static):
     """Persistent status bar at the bottom."""
     message: reactive[str] = reactive("Ready", layout=True)
@@ -60,8 +58,6 @@ class StatusBar(Static):
     def render(self) -> str:
         return f"  {self.message}"
 
-
-# ── Screen: Feed Browser ──────────────────────────────────────────────────
 
 class FeedBrowser(Widget):
     """Browse Threads feed by country with pagination."""
@@ -71,9 +67,12 @@ class FeedBrowser(Widget):
             with Horizontal(id="feed-row1"):
                 yield Label("Country: ")
                 yield Select[str](
-                    [(label, code) for label, code in POPULAR_COUNTRIES],
+                    COUNTRY_OPTIONS,
                     value="ID",
                     id="feed-country",
+                    prompt="Search country...",
+                    allow_blank=False,
+                    type_to_search=True,
                 )
                 yield Label("  Per page: ")
                 yield Input(value="5", placeholder="5", id="feed-per-page", type="integer")
@@ -102,8 +101,6 @@ class FeedBrowserScreen(Widget):
         yield FeedBrowser()
 
 
-# ── Screen: Post Detail ───────────────────────────────────────────────────
-
 class PostDetail(Widget):
     """View a single post by code or URL."""
 
@@ -123,8 +120,6 @@ class PostDetailScreen(Widget):
     def compose(self) -> ComposeResult:
         yield PostDetail()
 
-
-# ── Screen: Thread Explorer ───────────────────────────────────────────────
 
 class ThreadExplorer(Widget):
     """Expand a post into its full thread."""
@@ -148,8 +143,6 @@ class ThreadExplorerScreen(Widget):
     def compose(self) -> ComposeResult:
         yield ThreadExplorer()
 
-
-# ── Screen: Country Checker ────────────────────────────────────────────────
 
 class CountryChecker(Widget):
     """Run feed checks across multiple countries."""
@@ -178,8 +171,6 @@ class CountryCheckerScreen(Widget):
         yield CountryChecker()
 
 
-# ── Screen: Engagement Stats ──────────────────────────────────────────────
-
 class EngagementStats(Widget):
     """Fetch engagement stats for specific posts."""
 
@@ -203,14 +194,56 @@ class EngagementStatsScreen(Widget):
         yield EngagementStats()
 
 
-# ── Screen: Config & Info ─────────────────────────────────────────────────
+class AccountSearch(Widget):
+    """Search Threads accounts."""
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="search-controls"):
+            yield Label("Query: ")
+            yield Input(placeholder="username or name", id="search-query")
+            yield Label("  Limit: ")
+            yield Input(value="10", placeholder="10", id="search-limit", type="integer")
+            yield Button("Search", variant="primary", id="search-run")
+        with Vertical(id="search-results"):
+            yield DataTable(id="search-table")
+        yield StatusBar(id="search-status")
+
+    def on_mount(self) -> None:
+        table = self.query_one("#search-table", DataTable)
+        table.cursor_type = "row"
+        table.add_columns("username", "full_name", "verified", "private", "followers", "url")
+
+
+class AccountSearchScreen(Widget):
+    def compose(self) -> ComposeResult:
+        yield AccountSearch()
+
 
 class ConfigInfo(Widget):
     """Session configuration and bootstrap info."""
 
+    def __init__(self, session_path: str = ".threadsapi_session.json", **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._session_path = session_path
+
     def compose(self) -> ComposeResult:
         yield Label("Session & Config", classes="section-title")
         yield Static("", id="config-info")
+        with Horizontal(id="config-session-row"):
+            yield Label("Session path: ")
+            yield Input(value=self._session_path, id="config-session-path")
+        with Horizontal(id="config-credentials-row"):
+            yield Label("Username: ")
+            yield Input(placeholder="Threads username", id="config-login-username")
+            yield Label("Password: ")
+            yield Input(placeholder="Password", password=True, id="config-login-password")
+        with Horizontal(id="config-2fa-row"):
+            yield Label("2FA code: ")
+            yield Input(placeholder="Optional verification code", id="config-login-2fa", password=True)
+        with Horizontal(id="config-login-row"):
+            yield Button("Direct Login", variant="success", id="config-login")
+            yield Button("Verify 2FA", id="config-verify-2fa", disabled=True)
+            yield Button("Cancel Login", variant="error", id="config-cancel-login", disabled=True)
         with Horizontal(id="config-buttons"):
             yield Button("Refresh Bootstrap", variant="primary", id="config-refresh")
             yield Button("Export Config", id="config-export")
@@ -230,9 +263,6 @@ class ConfigInfoScreen(Widget):
         yield ConfigInfo()
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# MAIN APP
-# ═══════════════════════════════════════════════════════════════════════════
 
 class ThreadsTUI(App):
     """ThreadsAPI Terminal User Interface."""
@@ -271,6 +301,7 @@ class ThreadsTUI(App):
     ThreadExplorer,
     CountryChecker,
     EngagementStats,
+    AccountSearch,
     ConfigInfo {
         width: 100%;
         height: 1fr;
@@ -294,8 +325,11 @@ class ThreadsTUI(App):
     #country-list-input {
         width: 40;
     }
-    #detail-input, #thread-input, #stats-input {
+    #detail-input, #thread-input, #stats-input, #search-query {
         width: 50;
+    }
+    #search-limit {
+        width: 10;
     }
 
     /* DataTables */
@@ -353,8 +387,14 @@ class ThreadsTUI(App):
     Button {
         margin-left: 1;
     }
-    #config-buttons {
+    #config-buttons, #config-session-row, #config-credentials-row, #config-2fa-row, #config-login-row {
         height: 3;
+    }
+    #config-session-path {
+        width: 56;
+    }
+    #config-login-username, #config-login-password, #config-login-2fa {
+        width: 28;
     }
     """
 
@@ -365,7 +405,8 @@ class ThreadsTUI(App):
         Binding("f3", "nav('thread')", "Thread", priority=10),
         Binding("f4", "nav('country')", "Countries", priority=10),
         Binding("f5", "nav('stats')", "Stats", priority=10),
-        Binding("f6", "nav('config')", "Config", priority=10),
+        Binding("f6", "nav('search')", "Search", priority=10),
+        Binding("f7", "nav('config')", "Config", priority=10),
     ]
 
     NAV_ITEMS: ClassVar[list[tuple[str, str]]] = [
@@ -374,6 +415,7 @@ class ThreadsTUI(App):
         ("Thread Explorer", "thread"),
         ("Country Checker", "country"),
         ("Engagement Stats", "stats"),
+        ("Account Search", "search"),
         ("Config & Info", "config"),
     ]
 
@@ -385,10 +427,13 @@ class ThreadsTUI(App):
         self._last_posts_by_id: dict[str, dict] = {}
         self._last_config_text = ""
         self._log_lines: list[str] = []
-
-    # ── Compose ────────────────────────────────────────────────────────
+        self._login_worker = None
+        self._pending_challenge: TwoFactorChallenge | None = None
+        self._pending_login_scraper: ThreadsScraper | None = None
+        self._base_config = self._load_tui_config()
 
     def compose(self) -> ComposeResult:
+        session_input_value = self._base_config.session_path or ".threadsapi_session.json"
         with Horizontal(id="main"):
             with Vertical(id="sidebar"):
                 yield ListView(
@@ -401,32 +446,50 @@ class ThreadsTUI(App):
                 yield ThreadExplorer()
                 yield CountryChecker()
                 yield EngagementStats()
-                yield ConfigInfo()
+                yield AccountSearch()
+                yield ConfigInfo(session_path=session_input_value)
         yield Footer()
 
-    # ── Mount ──────────────────────────────────────────────────────────
+    @staticmethod
+    def _load_tui_config() -> ScraperConfig:
+        config_path = Path("threadsapi.yaml")
+        if config_path.exists():
+            return ScraperConfig.from_yaml(config_path)
+        return ScraperConfig(
+            concurrent=3,
+            session_path=".threadsapi_session.json",
+            persist_session=True,
+        )
+
+    def _config_with_session_path(self, session_path: str) -> ScraperConfig:
+        return replace(
+            self._base_config,
+            session_path=session_path,
+            persist_session=bool(self._base_config.persist_session or session_path),
+        )
 
     def on_mount(self) -> None:
         list_view = self.query_one("#nav-list", ListView)
         list_view.index = 0
         self._current_screen = ""  # reset so _show_screen("feed") runs
         self._show_screen("feed")
-        self.run_worker(self._init_scraper(), exclusive=True)
+        self.run_worker(self._init_scraper(), group="bootstrap", exclusive=True)
 
     async def _init_scraper(self) -> None:
         config_status = self._get_widget("config", "config-status", StatusBar)
         config_status.message = "Bootstrapping scraper..."
         try:
-            self._scraper = ThreadsScraper(concurrent=3)
+            session_input = self._get_widget("config", "config-session-path", Input)
+            session_path = session_input.value.strip() or ".threadsapi_session.json"
+            self._scraper = ThreadsScraper(config=self._config_with_session_path(session_path))
             await self._scraper.init()
             config_status.message = "Scraper ready"
+            self._log("config", f"Loaded config with session path {session_path}")
             self.call_later(self._deferred_config_info)
         except Exception as exc:
             config_status.message = f"Bootstrap failed: {exc}"
             self._log("config", f"Bootstrap error: {exc}")
             self._refresh_config_info()
-
-    # ── Navigation ─────────────────────────────────────────────────────
 
     def action_nav(self, screen: str) -> None:
         self._show_screen(screen)
@@ -438,7 +501,8 @@ class ThreadsTUI(App):
             "3": "thread",
             "4": "country",
             "5": "stats",
-            "6": "config",
+            "6": "search",
+            "7": "config",
         }
         screen = nav_keys.get(event.key) or nav_keys.get(event.character or "")
         if screen:
@@ -455,7 +519,7 @@ class ThreadsTUI(App):
             return
         content = self.query_one("#content", Vertical)
         for widget in content.children:
-            if isinstance(widget, (FeedBrowser, PostDetail, ThreadExplorer, CountryChecker, EngagementStats, ConfigInfo)):
+            if isinstance(widget, (FeedBrowser, PostDetail, ThreadExplorer, CountryChecker, EngagementStats, AccountSearch, ConfigInfo)):
                 widget.display = False
                 widget.remove_class("visible")
         active = self._get_widget(screen)
@@ -473,6 +537,7 @@ class ThreadsTUI(App):
             "thread": ThreadExplorer,
             "country": CountryChecker,
             "stats": EngagementStats,
+            "search": AccountSearch,
             "config": ConfigInfo,
         }
         widget_cls = type_map[screen]
@@ -501,8 +566,6 @@ class ThreadsTUI(App):
         path = self._export_path(filename)
         path.write_text(content.rstrip() + "\n", encoding="utf-8")
         return path
-
-    # ── Scraper helpers ────────────────────────────────────────────────
 
     @property
     def scraper(self) -> ThreadsScraper:
@@ -572,8 +635,6 @@ class ThreadsTUI(App):
             posts.append(post)
         return posts
 
-    # ── Config Info ────────────────────────────────────────────────────
-
     def _refresh_config_info(self) -> None:
         if self._scraper is None:
             text = "\n".join([
@@ -590,6 +651,9 @@ class ThreadsTUI(App):
         info = [
             f"  Bootstrap strategy: {scraper.bootstrap_strategy}",
             f"  Base URL:          {scraper.base_url}",
+            f"  Mode:              {tokens.mode}",
+            f"  Session path:      {scraper.session_path or '(not configured)'}",
+            f"  Auth cookies:      {'yes' if (tokens.cookies.get('sessionid') or tokens.cookies.get('ds_user_id')) else 'no'}",
             f"  LSD present:       {bool(tokens.lsd)}",
             f"  App ID:            {getattr(tokens, 'app_id', None) or '(from runtime headers)'}",
             f"  ASBD ID:           {getattr(tokens, 'asbd_id', None) or '(from runtime headers)'}",
@@ -603,10 +667,6 @@ class ThreadsTUI(App):
         text = "\n".join(info)
         self._last_config_text = text
         self._get_widget("config", "config-info", Static).update(text)
-
-    # ═══════════════════════════════════════════════════════════════════════
-    # SCREEN: Feed Browser
-    # ═══════════════════════════════════════════════════════════════════════
 
     @on(Button.Pressed, "#feed-fetch")
     async def handle_feed_fetch(self) -> None:
@@ -660,10 +720,6 @@ class ThreadsTUI(App):
 
         status.message = f"Done: {len(posts)} posts | {country}"
         self._log("feed", f"Feed {country}: {len(posts)} posts")
-
-    # ═══════════════════════════════════════════════════════════════════════
-    # SCREEN: Post Detail
-    # ═══════════════════════════════════════════════════════════════════════
 
     @on(Button.Pressed, "#detail-fetch")
     async def handle_detail_fetch(self) -> None:
@@ -765,10 +821,6 @@ class ThreadsTUI(App):
 
         return lines
 
-    # ═══════════════════════════════════════════════════════════════════════
-    # SCREEN: Thread Explorer
-    # ═══════════════════════════════════════════════════════════════════════
-
     @on(Button.Pressed, "#thread-expand")
     async def handle_thread_expand(self) -> None:
         input_widget = self._get_widget("thread", "thread-input", Input)
@@ -804,10 +856,6 @@ class ThreadsTUI(App):
             )
 
         status.message = f"Done: {len(expanded)} thread parts"
-
-    # ═══════════════════════════════════════════════════════════════════════
-    # SCREEN: Country Checker
-    # ═══════════════════════════════════════════════════════════════════════
 
     @on(Button.Pressed, "#country-check-run")
     async def handle_country_check(self) -> None:
@@ -865,10 +913,6 @@ class ThreadsTUI(App):
         status.message = f"Done: {total} countries checked"
         self._log("country", f"Checked {total} countries")
 
-    # ═══════════════════════════════════════════════════════════════════════
-    # SCREEN: Engagement Stats
-    # ═══════════════════════════════════════════════════════════════════════
-
     @on(Button.Pressed, "#stats-fetch")
     async def handle_stats_fetch(self) -> None:
         input_widget = self._get_widget("stats", "stats-input", Input)
@@ -906,9 +950,217 @@ class ThreadsTUI(App):
 
         status.message = f"Done: {len(posts)} posts"
 
-    # ═══════════════════════════════════════════════════════════════════════
-    # SCREEN: Config & Info
-    # ═══════════════════════════════════════════════════════════════════════
+    @on(Button.Pressed, "#search-run")
+    async def handle_account_search(self) -> None:
+        query_input = self._get_widget("search", "search-query", Input)
+        limit_input = self._get_widget("search", "search-limit", Input)
+        status = self._get_widget("search", "search-status", StatusBar)
+        table = self._get_widget("search", "search-table", DataTable)
+        query = query_input.value.strip()
+        if not query:
+            status.message = "Search query is required"
+            return
+        try:
+            first = max(1, min(50, int(limit_input.value)))
+        except ValueError:
+            first = 10
+
+        table.clear()
+        status.message = f"Searching accounts: {query}..."
+        try:
+            users = await self.scraper.search_accounts(query, first=first)
+        except TransportError as exc:
+            status.message = f"Error: {exc}"
+            return
+
+        for user in users:
+            table.add_row(
+                str(user.get("username") or ""),
+                str(user.get("full_name") or ""),
+                "yes" if user.get("is_verified") else "no",
+                "yes" if user.get("is_private") else "no",
+                str(user.get("follower_count") or ""),
+                str(user.get("profile_url") or ""),
+            )
+        status.message = f"Done: {len(users)} accounts"
+        self._log("search", f"Search {query}: {len(users)} accounts")
+
+    @on(Button.Pressed, "#config-login")
+    def handle_config_login(self) -> None:
+        if self._login_worker is not None and not self._login_worker.is_finished:
+            return
+        if self._pending_login_scraper is not None:
+            self.run_worker(self._pending_login_scraper.close(), group="login-cleanup", exclusive=True)
+            self._pending_login_scraper = None
+        self._pending_challenge = None
+        self._set_login_running(True)
+        self._login_worker = self.run_worker(
+            self._login_direct(),
+            group="login",
+            exclusive=True,
+        )
+
+    @on(Button.Pressed, "#config-verify-2fa")
+    def handle_config_verify_2fa(self) -> None:
+        if self._login_worker is not None and not self._login_worker.is_finished:
+            return
+        if self._pending_challenge is None:
+            self._get_widget("config", "config-status", StatusBar).message = "No pending 2FA challenge"
+            return
+        self._set_login_running(True)
+        self._login_worker = self.run_worker(
+            self._verify_direct_two_factor(),
+            group="login",
+            exclusive=True,
+        )
+
+    @on(Button.Pressed, "#config-cancel-login")
+    def handle_config_cancel_login(self) -> None:
+        if self._login_worker is not None and not self._login_worker.is_finished:
+            self._login_worker.cancel()
+
+    def _set_login_running(self, running: bool) -> None:
+        login_button = self._get_widget("config", "config-login", Button)
+        verify_button = self._get_widget("config", "config-verify-2fa", Button)
+        cancel_button = self._get_widget("config", "config-cancel-login", Button)
+        login_button.disabled = running
+        verify_button.disabled = running or self._pending_challenge is None
+        cancel_button.disabled = not running
+
+    def _clear_login_secrets(self) -> None:
+        self._get_widget("config", "config-login-password", Input).value = ""
+        self._get_widget("config", "config-login-2fa", Input).value = ""
+
+    async def _swap_scraper_after_login(
+        self,
+        candidate_scraper: ThreadsScraper,
+        session_path: str,
+        action: str,
+    ) -> None:
+        tokens = candidate_scraper.tokens
+        has_auth_cookies = bool(tokens.cookies.get("sessionid") or tokens.cookies.get("ds_user_id"))
+        if tokens.mode != "authenticated" or not has_auth_cookies:
+            self._refresh_config_info()
+            self._get_widget("config", "config-status", StatusBar).message = (
+                "Login finished but authenticated cookies were not captured"
+            )
+            self._log("config", f"{action} did not produce an authenticated session")
+            raise RuntimeError("direct login did not produce authenticated session")
+
+        previous_scraper = self._scraper
+        self._scraper = candidate_scraper
+        if previous_scraper is not None:
+            await previous_scraper.close()
+        if self._pending_login_scraper is candidate_scraper:
+            self._pending_login_scraper = None
+        self._refresh_config_info()
+        self._get_widget("config", "config-last-refresh", Label).update(
+            f"  Last login: {datetime.now(timezone.utc).isoformat()}"
+        )
+        self._get_widget("config", "config-status", StatusBar).message = "Authenticated session saved"
+        self._log("config", f"{action} saved session to {session_path}")
+        if not candidate_scraper.tokens.feed_pagination_variables:
+            self._log("config", "Session saved without feed pagination variables")
+
+    async def _login_direct(self) -> None:
+        status = self._get_widget("config", "config-status", StatusBar)
+        session_input = self._get_widget("config", "config-session-path", Input)
+        username_input = self._get_widget("config", "config-login-username", Input)
+        password_input = self._get_widget("config", "config-login-password", Input)
+        two_factor_input = self._get_widget("config", "config-login-2fa", Input)
+        session_path = session_input.value.strip() or ".threadsapi_session.json"
+        username = username_input.value.strip()
+        password = password_input.value
+        two_factor_code = two_factor_input.value.strip() or None
+        if not username or not password:
+            status.message = "Username and password are required for direct login"
+            self._set_login_running(False)
+            return
+
+        status.message = "Logging in directly to Threads web..."
+        self._log("config", "Direct Threads login started")
+        candidate_scraper: ThreadsScraper | None = None
+        try:
+            config = replace(
+                self._config_with_session_path(session_path),
+                auth_strategy="direct",
+                login=LoginConfig(
+                    username=username,
+                    password=password,
+                    two_factor_code=two_factor_code,
+                ),
+            )
+            candidate_scraper = ThreadsScraper(config=config)
+            await candidate_scraper.init()
+            await self._swap_scraper_after_login(candidate_scraper, session_path, "Direct login")
+            candidate_scraper = None
+            self._pending_challenge = None
+        except TwoFactorRequired as exc:
+            self._pending_challenge = exc.challenge
+            self._pending_login_scraper = candidate_scraper
+            candidate_scraper = None
+            status.message = "2FA required. Enter code and press Verify 2FA."
+            self._log("config", "Direct login requires 2FA")
+        except asyncio.CancelledError:
+            status.message = "Login canceled"
+            self._log("config", "Login canceled")
+            raise
+        except Exception as exc:
+            status.message = f"Direct login failed: {exc}"
+            self._log("config", f"Direct login failed: {exc}")
+        finally:
+            if candidate_scraper is not None:
+                await candidate_scraper.close()
+            self._clear_login_secrets()
+            self._set_login_running(False)
+            self._login_worker = None
+
+    async def _verify_direct_two_factor(self) -> None:
+        status = self._get_widget("config", "config-status", StatusBar)
+        session_input = self._get_widget("config", "config-session-path", Input)
+        two_factor_input = self._get_widget("config", "config-login-2fa", Input)
+        session_path = session_input.value.strip() or ".threadsapi_session.json"
+        challenge = self._pending_challenge
+        code = two_factor_input.value.strip()
+        if challenge is None:
+            status.message = "No pending 2FA challenge"
+            self._set_login_running(False)
+            return
+        if not code:
+            status.message = "2FA code is required"
+            self._set_login_running(False)
+            return
+
+        status.message = "Submitting 2FA code..."
+        self._log("config", "Submitting direct login 2FA code")
+        candidate_scraper = self._pending_login_scraper
+        if candidate_scraper is None:
+            status.message = "2FA session expired. Start direct login again."
+            self._pending_challenge = None
+            self._set_login_running(False)
+            return
+
+        try:
+            await candidate_scraper.complete_two_factor(challenge, code)
+            await self._swap_scraper_after_login(candidate_scraper, session_path, "Direct login 2FA")
+            candidate_scraper = None
+            self._pending_challenge = None
+        except asyncio.CancelledError:
+            status.message = "2FA canceled"
+            self._log("config", "2FA canceled")
+            raise
+        except Exception as exc:
+            status.message = f"2FA failed: {exc}. Start direct login again."
+            self._log("config", f"2FA failed: {exc}")
+            if self._pending_login_scraper is candidate_scraper:
+                self._pending_login_scraper = None
+            self._pending_challenge = None
+        finally:
+            if candidate_scraper is not None:
+                await candidate_scraper.close()
+            self._clear_login_secrets()
+            self._set_login_running(False)
+            self._login_worker = None
 
     @on(Button.Pressed, "#config-refresh")
     async def handle_config_refresh(self) -> None:
@@ -956,8 +1208,6 @@ class ThreadsTUI(App):
     def _deferred_config_info(self) -> None:
         self._refresh_config_info()
 
-
-# ── Entry Point ────────────────────────────────────────────────────────────
 
 def main() -> None:
     app = ThreadsTUI()
